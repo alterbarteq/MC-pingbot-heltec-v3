@@ -666,6 +666,13 @@ uint8_t MyMesh::onContactRequest(const ContactInfo &contact, uint32_t sender_tim
 }
 
 void MyMesh::onContactResponse(const ContactInfo &contact, const uint8_t *data, uint8_t len) {
+  if (_ping_status.state == PingStatus::SENT &&
+      memcmp(_ping_status.pub_key_prefix, contact.id.pub_key, 4) == 0) {
+    _ping_status.state = PingStatus::OK;
+    _ping_status.rtt_ms = millis() - _ping_status.sent_ms;
+    _ping_status.path_len = contact.out_path_len;
+  }
+
   uint32_t tag;
   memcpy(&tag, data, 4);
 
@@ -2222,6 +2229,8 @@ void MyMesh::loop() {
     checkSerialInterface();
   }
 
+  checkPingTimeout();
+
   // is there are pending dirty contacts write needed?
   if (dirty_contacts_expiry && millisHasNowPassed(dirty_contacts_expiry)) {
     saveContacts();
@@ -2249,6 +2258,28 @@ bool MyMesh::advert() {
 }
 
 // To check if there is pending work
+uint32_t MyMesh::sendPing(const ContactInfo& contact) {
+  uint32_t tag, est_timeout;
+  int result = sendRequest(contact, REQ_TYPE_KEEP_ALIVE, tag, est_timeout);
+  if (result > 0) {
+    _ping_status.state = PingStatus::SENT;
+    memcpy(_ping_status.pub_key_prefix, contact.id.pub_key, 4);
+    _ping_status.sent_ms = millis();
+    _ping_status.tag = tag;
+    _ping_status.timeout_ms = est_timeout;
+    return tag;
+  }
+  return 0;
+}
+
+void MyMesh::checkPingTimeout() {
+  if (_ping_status.state == PingStatus::SENT) {
+    if (millis() - _ping_status.sent_ms > _ping_status.timeout_ms + 1000) {
+      _ping_status.state = PingStatus::TIMEOUT;
+    }
+  }
+}
+
 bool MyMesh::hasPendingWork() const {
   return _mgr->getOutboundTotal() > 0 || dirty_contacts_expiry != 0;
 }

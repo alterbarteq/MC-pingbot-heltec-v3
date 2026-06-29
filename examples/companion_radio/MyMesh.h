@@ -76,6 +76,16 @@
 #define REQ_TYPE_KEEP_ALIVE             0x02
 #define REQ_TYPE_GET_TELEMETRY_DATA     0x03
 
+struct PingStatus {
+  enum State : uint8_t { IDLE = 0, SENT = 1, OK = 2, TIMEOUT = 3 } state;
+  uint8_t pub_key_prefix[4];
+  uint32_t rtt_ms;
+  uint8_t  path_len;   // OUT_PATH_UNKNOWN (0xFF) = unknown
+  uint32_t sent_ms;
+  uint32_t tag;
+  uint32_t timeout_ms;
+};
+
 struct AdvertPath {
   uint8_t pubkey_prefix[7];
   uint8_t path_len;
@@ -99,6 +109,9 @@ public:
   void handleCmdFrame(size_t len);
   bool advert();
   void enterCLIRescue();
+
+  uint32_t sendPing(const ContactInfo& contact);
+  const PingStatus& getPingStatus() const { return _ping_status; }
 
   int  getRecentlyHeard(AdvertPath dest[], int max_num);
 
@@ -218,6 +231,9 @@ private:
   uint32_t _active_ble_pin;
   bool _iter_started;
   bool _cli_rescue;
+  PingStatus _ping_status;
+  void checkPingTimeout();
+
   bool send_unscoped;   // force un-scoped flood (instead of using send_scope)
   char cli_command[80];
   uint8_t app_target_ver;

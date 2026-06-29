@@ -96,6 +96,7 @@ class HomeScreen : public UIScreen {
 #if UI_SENSORS_PAGE == 1
     SENSORS,
 #endif
+    PINGBOT,
     SHUTDOWN,
     Count    // keep as last
   };
@@ -106,6 +107,7 @@ class HomeScreen : public UIScreen {
   NodePrefs* _node_prefs;
   uint8_t _page;
   bool _shutdown_init;
+  int _ping_sel;
   AdvertPath recent[UI_RECENT_LIST_SIZE];
 
 
@@ -179,7 +181,7 @@ class HomeScreen : public UIScreen {
 public:
   HomeScreen(UITask* task, mesh::RTCClock* rtc, SensorManager* sensors, NodePrefs* node_prefs)
      : _task(task), _rtc(rtc), _sensors(sensors), _node_prefs(node_prefs), _page(0),
-       _shutdown_init(false), sensors_lpp(200) {  }
+       _shutdown_init(false), _ping_sel(0), sensors_lpp(200) {  }
 
   void poll() override {
     if (_shutdown_init && !_task->isButtonPressed()) {  // must wait for USR button to be released
@@ -400,6 +402,56 @@ public:
       if (sensors_scroll) sensors_scroll_offset = (sensors_scroll_offset+1)%sensors_nb;
       else sensors_scroll_offset = 0;
 #endif
+    } else if (_page == HomePage::PINGBOT) {
+      int total = the_mesh.getNumContacts();
+      display.setTextSize(1);
+      if (total == 0) {
+        display.setColor(DisplayDriver::YELLOW);
+        display.drawTextCentered(display.width() / 2, 32, "No contacts");
+        display.setColor(DisplayDriver::LIGHT);
+        display.drawTextCentered(display.width() / 2, 44, "Send advert first");
+      } else {
+        if (_ping_sel >= total) _ping_sel = 0;
+        const PingStatus& ps = the_mesh.getPingStatus();
+        int y = 20;
+        for (int i = 0; i < 4; i++) {
+          int idx = (_ping_sel + i) % total;
+          ContactInfo c;
+          if (!the_mesh.getContactByIdx(idx, c)) break;
+          bool selected = (i == 0);
+          display.setColor(selected ? DisplayDriver::GREEN : DisplayDriver::LIGHT);
+          char status[16] = "";
+          if (selected) {
+            bool is_this = memcmp(ps.pub_key_prefix, c.id.pub_key, 4) == 0;
+            if (is_this && ps.state == PingStatus::SENT) {
+              strcpy(status, " ...");
+            } else if (is_this && ps.state == PingStatus::OK) {
+              if (ps.path_len == OUT_PATH_UNKNOWN) {
+                sprintf(status, " %ums/?h", (unsigned)ps.rtt_ms);
+              } else if (ps.path_len == 0) {
+                sprintf(status, " %ums/D", (unsigned)ps.rtt_ms);
+              } else {
+                sprintf(status, " %ums/%uh", (unsigned)ps.rtt_ms, (unsigned)ps.path_len);
+              }
+            } else if (is_this && ps.state == PingStatus::TIMEOUT) {
+              strcpy(status, " TOUT");
+            }
+          }
+          int status_w = display.getTextWidth(status[0] ? status : "");
+          char filtered[sizeof(c.name)];
+          display.translateUTF8ToBlocks(filtered, c.name, sizeof(filtered));
+          display.setCursor(0, y);
+          display.print(selected ? ">" : " ");
+          display.drawTextEllipsized(8, y, display.width() - 8 - status_w - 1, filtered);
+          if (status[0]) {
+            display.setCursor(display.width() - status_w, y);
+            display.print(status);
+          }
+          y += 11;
+        }
+        display.setColor(DisplayDriver::LIGHT);
+        display.drawTextCentered(display.width() / 2, 64 - 11, "ping: " PRESS_LABEL);
+      }
     } else if (_page == HomePage::SHUTDOWN) {
       display.setColor(DisplayDriver::GREEN);
       display.setTextSize(1);
@@ -410,10 +462,30 @@ public:
         display.drawTextCentered(display.width() / 2, 64 - 11, "hibernate:" PRESS_LABEL);
       }
     }
+    if (_page == HomePage::PINGBOT && the_mesh.getPingStatus().state == PingStatus::SENT)
+      return 500;
     return 5000;   // next render after 5000 ms
   }
 
   bool handleInput(char c) override {
+    if (_page == HomePage::PINGBOT) {
+      if (c == KEY_NEXT || c == KEY_RIGHT) {
+        int total = the_mesh.getNumContacts();
+        if (total > 0) _ping_sel = (_ping_sel + 1) % total;
+        return true;
+      }
+      if (c == KEY_ENTER) {
+        ContactInfo contact;
+        if (the_mesh.getContactByIdx(_ping_sel, contact)) {
+          if (the_mesh.sendPing(contact) != 0) {
+            _task->showAlert("Pinging...", 600);
+          } else {
+            _task->showAlert("Send failed", 1000);
+          }
+        }
+        return true;
+      }
+    }
     if (c == KEY_LEFT || c == KEY_PREV) {
       _page = (_page + HomePage::Count - 1) % HomePage::Count;
       return true;
